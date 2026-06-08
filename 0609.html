@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>風景拼圖</title>
+  <!-- 引入 Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 引入 Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    /* 避免選取文字 */
+    .select-none {
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    /* 簡單的淡入動畫 */
+    .fade-in {
+      animation: fadeIn 0.3s ease-in-out;
+    }
+    .zoom-in {
+      animation: zoomIn 0.2s ease-out;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes zoomIn {
+      from { transform: scale(0.95); opacity: 0; }
+      to { transform: scale(1); opacity: 1; }
+    }
+    /* 隱藏捲軸但允許捲動 */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+</head>
+<body class="bg-slate-900 font-sans select-none overflow-x-hidden no-scrollbar text-slate-800">
+
+  <!-- 煙火特效畫布 (隱藏) -->
+  <canvas id="fireworks-canvas" class="fixed inset-0 pointer-events-none z-50 mix-blend-multiply hidden"></canvas>
+
+  <!-- 視圖容器 -->
+  <div id="app" class="min-h-screen">
+    <!-- 各個畫面將透過 JS 動態注入此處 -->
+  </div>
+
+  <script>
+    // --- 資料設定 ---
+    const DIFFICULTIES = [
+      { id: 'normal', name: '普通', size: 10 },
+      { id: 'advanced', name: '進階', size: 15 },
+      { id: 'hard', name: '困難', size: 25 },
+    ];
+
+    const PAINTINGS = [
+      { id: 'p1', name: '靜謐山湖', url: 'https://images.unsplash.com/photo-1439853949127-fa647821eba0?ixlib=rb-4.0.3&auto=format&fit=crop&w=800&q=80' },
+      { id: 'p2', name: '迷霧森林', url: 'https://images.unsplash.com/photo-1448375240586-882707db888b?ixlib=rb-4.0.3&auto=format&fit=crop&w=800&q=80' },
+      { id: 'p3', name: '蔚藍海岸', url: 'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?ixlib=rb-4.0.3&auto=format&fit=crop&w=800&q=80' },
+      { id: 'p4', name: '壯麗雪山', url: 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?ixlib=rb-4.0.3&auto=format&fit=crop&w=800&q=80' },
+      { id: 'p5', name: '極光夜空', url: 'https://images.unsplash.com/photo-1531366936337-7c912a4589a7?ixlib=rb-4.0.3&auto=format&fit=crop&w=800&q=80' },
+    ];
+
+    // --- 全域狀態 ---
+    let currentView = 'home'; // home, select, game, records
+    let records = {}; // 格式: { "normal-p1": [12000, 15000], ... }
+    let savedGame = null;
+    let activeGame = null;
+    
+    // 遊戲專用狀態
+    let timerInterval = null;
+    let selectedTab = DIFFICULTIES[0].id;
+    let selectedPieceIndex = null;
+    let isFireworksRunning = false;
+    let fireworksAnimationFrameId = null;
+
+    // --- 輔助函式 ---
+    const formatTime = (ms) => {
+      const totalSeconds = Math.floor(ms / 1000);
+      const m = Math.floor(totalSeconds / 60);
+      const s = totalSeconds % 60;
+      return `${m}分 ${s.toString().padStart(2, '0')}秒`;
+    };
+
+    const getTopRecords = () => {
+      const all = [];
+      Object.entries(records).forEach(([key, times]) => {
+        const [diffId, paintId] = key.split('-');
+        const diffName = DIFFICULTIES.find(d => d.id === diffId)?.name;
+        const paintName = PAINTINGS.find(p => p.id === paintId)?.name;
+        times.forEach(time => {
+          all.push({ key, diffName, paintName, time });
+        });
+      });
+      return all.sort((a, b) => a.time - b.time).slice(0, 6);
+    };
+
+    // --- 煙花特效邏輯 ---
+    const startFireworks = (onComplete) => {
+      const canvas = document.getElementById('fireworks-canvas');
+      canvas.classList.remove('hidden');
+      const ctx = canvas.getContext('2d');
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+
+      let particles = [];
+      const colors = ['#60a5fa', '#3b82f6', '#fbbf24', '#f87171', '#34d399', '#c084fc'];
+
+      const createExplosion = (x, y) => {
+        for (let i = 0; i < 150; i++) {
+          particles.push({
+            x, y,
+            vx: (Math.random() - 0.5) * 15,
+            vy: (Math.random() - 0.5) * 15,
+            life: 1,
+            color: colors[Math.floor(Math.random() * colors.length)],
+            size: Math.random() * 4 + 1
+          });
+        }
+      };
+
+      setTimeout(() => createExplosion(canvas.width / 2, canvas.height / 3), 0);
+      setTimeout(() => createExplosion(canvas.width / 4, canvas.height / 4), 400);
+      setTimeout(() => createExplosion((canvas.width * 3) / 4, canvas.height / 4), 800);
+      setTimeout(() => createExplosion(canvas.width / 2, canvas.height / 2), 1200);
+
+      isFireworksRunning = true;
+
+      const render = () => {
+        if (!isFireworksRunning) return;
+        ctx.fillStyle = 'rgba(240, 249, 255, 0.2)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        particles.forEach((p, i) => {
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vy += 0.15;
+          p.life -= 0.015;
+          
+          ctx.globalAlpha = Math.max(0, p.life);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (p.life <= 0) particles.splice(i, 1);
+        });
+
+        ctx.globalAlpha = 1;
+
+        if (particles.length > 0) {
+          fireworksAnimationFrameId = requestAnimationFrame(render);
+        } else {
+          stopFireworks();
+          if (onComplete) onComplete();
+        }
+      };
+      render();
+    };
+
+    const stopFireworks = () => {
+      isFireworksRunning = false;
+      if (fireworksAnimationFrameId) cancelAnimationFrame(fireworksAnimationFrameId);
+      const canvas = document.getElementById('fireworks-canvas');
+      canvas.classList.add('hidden');
+    };
+
+    // --- 視圖導航 ---
+    const navigate = (view) => {
+      currentView = view;
+      renderApp();
+    };
+
+    // --- 渲染畫面: 主頁 ---
+    const renderHome = () => {
+      const topRecords = getTopRecords();
+      let recordsHtml = '';
+      
+      if (topRecords.length > 0) {
+        recordsHtml = `
+          <div class="w-full max-w-md bg-white/80 backdrop-blur-sm rounded-3xl p-6 shadow-xl shadow-sky-100 border border-sky-100">
+            <div class="flex items-center gap-2 mb-4 text-sky-800">
+              <i data-lucide="trophy" class="w-6 h-6 text-amber-400"></i>
+              <h2 class="text-xl font-bold">總排行榜 (最快六次)</h2>
+            </div>
+            <div class="space-y-3">
+              ${topRecords.map((r, idx) => {
+                let rankColor = 'text-sky-400';
+                if (idx === 0) rankColor = 'text-amber-500';
+                else if (idx === 1) rankColor = 'text-slate-400';
+                else if (idx === 2) rankColor = 'text-amber-700';
+
+                return `
+                <div class="flex justify-between items-center bg-sky-50 p-3 rounded-xl">
+                  <div class="flex items-center gap-3">
+                    <span class="font-bold w-6 text-center ${rankColor}">#${idx + 1}</span>
+                    <div>
+                      <div class="text-sm font-bold text-sky-800">${r.paintName}</div>
+                      <div class="text-xs text-sky-600">${r.diffName}</div>
+                    </div>
+                  </div>
+                  <div class="font-mono font-bold text-sky-700 bg-white px-3 py-1 rounded-lg border border-sky-100">
+                    ${formatTime(r.time)}
+                  </div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      const resumeBtnClass = savedGame 
+        ? 'bg-sky-100 hover:bg-sky-200 text-sky-700 active:scale-95 cursor-pointer' 
+        : 'bg-slate-100 text-slate-400 cursor-not-allowed opacity-70';
+
+      return `
+        <div class="flex flex-col items-center justify-center min-h-screen p-6 bg-sky-50 text-sky-900 fade-in">
+          <div class="text-center mb-10">
+            <i data-lucide="image" class="w-20 h-20 text-sky-500 mx-auto mb-4"></i>
+            <h1 class="text-4xl md:text-5xl font-bold tracking-wider text-sky-800 drop-shadow-sm">風景拼圖</h1>
+            <p class="mt-3 text-sky-600 font-medium">探索自然，挑戰自我極限</p>
+          </div>
+
+          <div class="flex flex-col gap-4 w-full max-w-sm mb-12">
+            <button onclick="navigate('select')" class="flex items-center justify-center gap-2 bg-sky-500 hover:bg-sky-600 text-white py-4 px-6 rounded-2xl shadow-lg shadow-sky-200 transition-all active:scale-95 text-lg font-bold">
+              <i data-lucide="play" class="w-6 h-6 fill-current"></i> 開始遊玩
+            </button>
+            <button onclick="handleResumeGame()" class="flex items-center justify-center gap-2 py-4 px-6 rounded-2xl shadow-md transition-all text-lg font-bold ${resumeBtnClass}">
+              <i data-lucide="rotate-ccw" class="w-6 h-6"></i> 接續關卡
+            </button>
+            <button onclick="navigate('records')" class="flex items-center justify-center gap-2 bg-sky-100 hover:bg-sky-200 text-sky-700 py-4 px-6 rounded-2xl shadow-md transition-all active:scale-95 text-lg font-bold">
+              <i data-lucide="clock" class="w-6 h-6"></i> 歷時紀錄
+            </button>
+          </div>
+          ${recordsHtml}
+        </div>
+      `;
+    };
+
+    // --- 渲染畫面: 關卡選擇 ---
+    const renderSelect = () => {
+      const currentDiff = DIFFICULTIES.find(d => d.id === selectedTab);
+
+      const tabsHtml = DIFFICULTIES.map(diff => `
+        <button onclick="changeSelectTab('${diff.id}')" class="px-6 py-3 rounded-xl font-bold transition-all shadow-sm ${selectedTab === diff.id ? 'bg-sky-500 text-white shadow-sky-300 scale-105' : 'bg-white text-sky-600 hover:bg-sky-100'}">
+          ${diff.name} (${diff.size}x${diff.size})
+        </button>
+      `).join('');
+
+      const cardsHtml = PAINTINGS.map(painting => `
+        <div onclick="handleStartGame('${painting.id}')" class="bg-white rounded-2xl overflow-hidden shadow-lg border border-sky-100 hover:shadow-xl transition-shadow cursor-pointer group">
+          <div class="h-48 overflow-hidden">
+            <img src="${painting.url}" alt="${painting.name}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+          </div>
+          <div class="p-4 flex justify-between items-center bg-white">
+            <h3 class="font-bold text-sky-800">${painting.name}</h3>
+            <i data-lucide="play" class="w-8 h-8 text-sky-400 group-hover:text-sky-500 transition-colors"></i>
+          </div>
+        </div>
+      `).join('');
+
+      return `
+        <div class="min-h-screen bg-sky-50 p-4 md:p-8 fade-in">
+          <button onclick="navigate('home')" class="flex items-center gap-2 text-sky-600 hover:text-sky-800 mb-6 font-bold">
+            <i data-lucide="arrow-left" class="w-5 h-5"></i> 返回主頁
+          </button>
+          <h2 class="text-3xl font-bold text-sky-800 mb-6 text-center">選擇關卡</h2>
+          <div class="flex justify-center gap-2 md:gap-4 mb-8">
+            ${tabsHtml}
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-6xl mx-auto">
+            ${cardsHtml}
+          </div>
+        </div>
+      `;
+    };
+
+    // --- 渲染畫面: 歷時紀錄 ---
+    const renderRecords = () => {
+      let contentHtml = '';
+      if (Object.keys(records).length === 0) {
+        contentHtml = `<div class="text-center text-sky-500 bg-white p-12 rounded-3xl shadow-sm">目前還沒有任何紀錄喔！快去遊玩吧～</div>`;
+      } else {
+        const diffBlocksHtml = DIFFICULTIES.map(diff => {
+          const diffRecords = PAINTINGS.map(p => {
+            const key = `${diff.id}-${p.id}`;
+            return { painting: p, times: records[key] || [] };
+          }).filter(item => item.times.length > 0);
+
+          if (diffRecords.length === 0) return '';
+
+          return `
+            <div class="bg-white rounded-3xl p-6 shadow-md border border-sky-100">
+              <h3 class="text-xl font-bold text-sky-700 mb-4 pb-2 border-b border-sky-100">${diff.name}模式</h3>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                ${diffRecords.map(rec => `
+                  <div class="bg-sky-50 rounded-xl p-4 flex gap-4 items-center">
+                    <img src="${rec.painting.url}" alt="thumb" class="w-16 h-16 object-cover rounded-lg shadow-sm" />
+                    <div class="flex-1">
+                      <div class="font-bold text-sky-900 mb-2">${rec.painting.name}</div>
+                      <div class="space-y-1">
+                        ${rec.times.map((t, idx) => `
+                          <div class="flex items-center text-sm">
+                            <span class="w-6 text-sky-500 font-bold">${idx + 1}.</span>
+                            <span class="font-mono bg-white px-2 py-0.5 rounded border border-sky-100 text-sky-700">${formatTime(t)}</span>
+                          </div>
+                        `).join('')}
+                      </div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }).join('');
+        contentHtml = `<div class="space-y-8">${diffBlocksHtml}</div>`;
+      }
+
+      return `
+        <div class="min-h-screen bg-sky-50 p-4 md:p-8 fade-in">
+          <button onclick="navigate('home')" class="flex items-center gap-2 text-sky-600 hover:text-sky-800 mb-6 font-bold">
+            <i data-lucide="arrow-left" class="w-5 h-5"></i> 返回主頁
+          </button>
+          <div class="max-w-4xl mx-auto">
+            <h2 class="text-3xl font-bold text-sky-800 mb-8 text-center flex items-center justify-center gap-3">
+              <i data-lucide="clock" class="w-8 h-8"></i> 歷時紀錄
+            </h2>
+            ${contentHtml}
+          </div>
+        </div>
+      `;
+    };
+
+    // --- 渲染畫面: 遊戲進行中 ---
+    const renderGame = () => {
+      const size = activeGame.difficulty.size;
+
+      return `
+        <div class="min-h-screen bg-slate-900 flex flex-col fade-in relative text-slate-800">
+          
+          <!-- 原圖查看彈窗 (初始隱藏) -->
+          <div id="reference-modal" class="fixed inset-0 z-50 bg-slate-900/90 backdrop-blur-sm hidden items-center justify-center p-4 md:p-8" onclick="toggleReference(false)">
+            <div class="bg-slate-800 p-2 rounded-2xl shadow-2xl max-w-4xl max-h-full relative zoom-in" onclick="event.stopPropagation()">
+              <img src="${activeGame.painting.url}" alt="Reference" class="w-full h-auto max-h-[85vh] object-contain rounded-xl border border-slate-600" />
+              <button onclick="toggleReference(false)" class="absolute top-4 right-4 bg-slate-900/80 hover:bg-slate-700 text-white p-2 rounded-full shadow-lg transition-colors">
+                <i data-lucide="arrow-left" class="w-6 h-6"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- 頂部導航 -->
+          <div class="bg-slate-800 p-4 shadow-md flex justify-between items-center text-slate-200 z-10">
+            <button onclick="handlePauseAndReturn()" class="flex items-center gap-2 hover:text-white bg-slate-700 px-4 py-2 rounded-lg transition-colors">
+              <i data-lucide="arrow-left" class="w-5 h-5"></i> 暫停與返回
+            </button>
+            
+            <div class="text-center flex-1 px-4 flex items-center justify-center gap-4">
+              <div>
+                <h2 class="text-xl font-bold text-sky-400 leading-tight">${activeGame.painting.name}</h2>
+                <div class="text-sm text-slate-400 leading-tight">${activeGame.difficulty.name} (${size}x${size})</div>
+              </div>
+              <button onclick="toggleReference(true)" class="lg:hidden flex items-center gap-2 bg-sky-600/80 hover:bg-sky-500 text-white px-3 py-1.5 rounded-lg transition-colors text-sm font-bold">
+                <i data-lucide="eye" class="w-5 h-5"></i> 查看原圖
+              </button>
+            </div>
+            
+            <div class="flex items-center gap-2 font-mono text-xl bg-slate-900 px-4 py-2 rounded-lg border border-slate-700 text-sky-300 w-32 justify-center shadow-inner shrink-0">
+              <i data-lucide="clock" class="w-5 h-5"></i>
+              <span id="game-timer">${formatTime(activeGame.timeElapsed)}</span>
+            </div>
+          </div>
+
+          <!-- 遊戲主要區域 -->
+          <div class="flex-1 flex flex-col lg:flex-row items-center justify-center p-4 lg:p-8 gap-8 overflow-hidden relative">
+            
+            <!-- 拼圖板 -->
+            <div class="flex-shrink-0 bg-slate-800 p-2 lg:p-4 rounded-xl shadow-2xl relative w-full max-w-[95vw] lg:max-w-[70vh] aspect-square">
+              <div id="puzzle-board" class="w-full h-full grid bg-slate-900 border-2 border-slate-700 rounded-sm overflow-hidden" style="grid-template-columns: repeat(${size}, 1fr); grid-template-rows: repeat(${size}, 1fr);">
+                <!-- 拼圖碎片由 JS 生成 -->
+              </div>
+
+              <!-- 完成覆蓋層 (初始隱藏) -->
+              <div id="win-overlay" class="absolute inset-0 z-20 hidden flex-col items-center justify-center bg-slate-900/80 backdrop-blur-sm rounded-xl text-white">
+                <i data-lucide="check-circle" class="w-24 h-24 text-green-400 mb-6 drop-shadow-[0_0_15px_rgba(74,222,128,0.5)]"></i>
+                <h2 class="text-4xl font-bold mb-4 tracking-widest text-transparent bg-clip-text bg-gradient-to-r from-green-300 to-emerald-500">
+                  拼圖完成！
+                </h2>
+                <div id="win-time-display" class="text-2xl font-mono mb-2 bg-slate-800 px-6 py-2 rounded-full border border-slate-600 shadow-inner">
+                  花費時間：
+                </div>
+                <div id="win-firework-msg" class="mt-4 text-amber-400 font-bold hidden items-center gap-2 animate-bounce bg-amber-400/10 px-4 py-2 rounded-full border border-amber-400/30">
+                  <i data-lucide="sparkles" class="w-5 h-5"></i> <span></span>
+                </div>
+                <button onclick="navigate('home')" class="mt-8 bg-sky-500 hover:bg-sky-400 text-white px-8 py-3 rounded-full font-bold text-lg transition-all shadow-[0_0_20px_rgba(14,165,233,0.4)] active:scale-95">
+                  返回主頁面
+                </button>
+              </div>
+            </div>
+
+            <!-- 參考圖區 -->
+            <div class="hidden lg:flex flex-col items-center max-w-xs w-full bg-slate-800 p-4 rounded-xl shadow-xl">
+              <h3 class="text-slate-300 font-bold mb-3 flex items-center gap-2">
+                <i data-lucide="image" class="w-5 h-5"></i> 參考原圖
+              </h3>
+              <img src="${activeGame.painting.url}" alt="Reference" class="w-full rounded border border-slate-600 shadow-md pointer-events-none" />
+              <div class="mt-6 text-sm text-slate-400 bg-slate-900 p-4 rounded-lg border border-slate-700 w-full">
+                <p class="font-bold text-slate-300 mb-2">玩法提示：</p>
+                <p>點擊第一片拼圖使其亮起，再點擊另一片即可交換位置。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    };
+
+    // --- 遊戲邏輯與事件處理 ---
+
+    const renderPuzzleBoard = () => {
+      const board = document.getElementById('puzzle-board');
+      if (!board) return;
+      board.innerHTML = '';
+      
+      const size = activeGame.difficulty.size;
+      
+      activeGame.pieces.forEach((piece, index) => {
+        const div = document.createElement('div');
+        
+        let baseClasses = 'relative box-border transition-all duration-200 ease-in-out ';
+        if (activeGame.isComplete) {
+          div.className = baseClasses;
+          div.style.cursor = 'default';
+        } else {
+          if (selectedPieceIndex === index) {
+            div.className = baseClasses + 'z-10 scale-95 opacity-80 ring-2 ring-inset ring-amber-400 cursor-pointer';
+          } else {
+            div.className = baseClasses + 'hover:opacity-90 cursor-pointer';
+          }
+          div.onclick = () => handlePieceClick(index);
+        }
+
+        const row = Math.floor(piece.correctPos / size);
+        const col = piece.correctPos % size;
+        const xPos = size > 1 ? (col / (size - 1)) * 100 : 0;
+        const yPos = size > 1 ? (row / (size - 1)) * 100 : 0;
+
+        div.style.backgroundImage = `url(${activeGame.painting.url})`;
+        div.style.backgroundSize = `${size * 100}% ${size * 100}%`;
+        div.style.backgroundPosition = `${xPos}% ${yPos}%`;
+        div.style.borderRight = (index + 1) % size !== 0 ? '1px solid rgba(255,255,255,0.05)' : 'none';
+        div.style.borderBottom = index < (size * (size - 1)) ? '1px solid rgba(255,255,255,0.05)' : 'none';
+
+        board.appendChild(div);
+      });
+    };
+
+    const handlePieceClick = (index) => {
+      if (activeGame.isComplete) return;
+      
+      if (selectedPieceIndex === null) {
+        selectedPieceIndex = index;
+        renderPuzzleBoard();
+      } else {
+        if (selectedPieceIndex === index) {
+          selectedPieceIndex = null;
+          renderPuzzleBoard();
+          return;
+        }
+        
+        // 交換
+        const newPieces = [...activeGame.pieces];
+        const temp = newPieces[selectedPieceIndex];
+        newPieces[selectedPieceIndex] = newPieces[index];
+        newPieces[index] = temp;
+        
+        selectedPieceIndex = null;
+        activeGame.pieces = newPieces;
+        
+        // 檢查獲勝
+        const isWin = newPieces.every((p, i) => p.correctPos === i);
+        activeGame.isComplete = isWin;
+        
+        renderPuzzleBoard();
+
+        if (isWin) {
+          activeGame.isRunning = false;
+          clearInterval(timerInterval);
+          handleWin(activeGame.timeElapsed);
+        }
+      }
+    };
+
+    const handleWin = (finalTime) => {
+      const levelKey = `${activeGame.difficulty.id}-${activeGame.painting.id}`;
+      const previousTimes = records[levelKey] || [];
+      const bestTime = previousTimes[0] || Infinity;
+
+      let fwMsg = "";
+      let triggerFireworks = false;
+
+      if (bestTime !== Infinity && (bestTime - finalTime) >= 10000) {
+        triggerFireworks = true;
+        fwMsg = `進步了 ${Math.floor((bestTime - finalTime) / 1000)} 秒！太棒了！`;
+      } else if (bestTime === Infinity) {
+        fwMsg = "完成初次挑戰！";
+      }
+
+      // 儲存紀錄
+      const newTimes = [...previousTimes, finalTime].sort((a, b) => a - b).slice(0, 3);
+      records[levelKey] = newTimes;
+
+      // 顯示覆蓋層
+      const overlay = document.getElementById('win-overlay');
+      if (overlay) {
+        overlay.classList.remove('hidden');
+        overlay.classList.add('flex', 'fade-in');
+        document.getElementById('win-time-display').innerText = `花費時間：${formatTime(finalTime)}`;
+        
+        if (fwMsg && (triggerFireworks || bestTime === Infinity)) {
+          const msgEl = document.getElementById('win-firework-msg');
+          msgEl.classList.remove('hidden');
+          msgEl.classList.add('flex');
+          msgEl.querySelector('span').innerText = fwMsg;
+        }
+      }
+      
+      if (triggerFireworks) {
+        startFireworks(() => { stopFireworks(); });
+      }
+    };
+
+    const toggleReference = (show) => {
+      const modal = document.getElementById('reference-modal');
+      if (modal) {
+        if (show) {
+          modal.classList.remove('hidden');
+          modal.classList.add('flex');
+        } else {
+          modal.classList.add('hidden');
+          modal.classList.remove('flex');
+        }
+      }
+    };
+
+    const handlePauseAndReturn = () => {
+      if (!activeGame.isComplete) {
+        activeGame.isRunning = false;
+        savedGame = JSON.parse(JSON.stringify(activeGame)); // 簡易深拷貝
+      }
+      clearInterval(timerInterval);
+      stopFireworks();
+      navigate('home');
+    };
+
+    const handleResumeGame = () => {
+      if (savedGame) {
+        activeGame = JSON.parse(JSON.stringify(savedGame));
+        activeGame.isRunning = true;
+        selectedPieceIndex = null;
+        navigate('game');
+      }
+    };
+
+    const changeSelectTab = (diffId) => {
+      selectedTab = diffId;
+      renderApp(); // 重新渲染 Select 視圖
+    };
+
+    const handleStartGame = (paintingId) => {
+      const diff = DIFFICULTIES.find(d => d.id === selectedTab);
+      const painting = PAINTINGS.find(p => p.id === paintingId);
+      const size = diff.size;
+      const totalPieces = size * size;
+      
+      let pieces = Array.from({ length: totalPieces }, (_, i) => ({
+        id: i,
+        correctPos: i
+      }));
+      
+      for (let i = pieces.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pieces[i], pieces[j]] = [pieces[j], pieces[i]];
+      }
+
+      activeGame = {
+        difficulty: diff,
+        painting: painting,
+        pieces: pieces,
+        timeElapsed: 0,
+        isRunning: true,
+        isComplete: false
+      };
+      
+      savedGame = null;
+      selectedPieceIndex = null;
+      navigate('game');
+    };
+
+    const startGameTimer = () => {
+      if (timerInterval) clearInterval(timerInterval);
+      if (activeGame && activeGame.isRunning && !activeGame.isComplete) {
+        const startTime = Date.now() - activeGame.timeElapsed;
+        timerInterval = setInterval(() => {
+          activeGame.timeElapsed = Date.now() - startTime;
+          const timerEl = document.getElementById('game-timer');
+          if (timerEl) {
+            timerEl.innerText = formatTime(activeGame.timeElapsed);
+          }
+        }, 100);
+      }
+    };
+
+    // --- 主渲染邏輯 ---
+    const renderApp = () => {
+      const appDiv = document.getElementById('app');
+      
+      if (currentView === 'home') {
+        appDiv.innerHTML = renderHome();
+      } else if (currentView === 'select') {
+        appDiv.innerHTML = renderSelect();
+      } else if (currentView === 'records') {
+        appDiv.innerHTML = renderRecords();
+      } else if (currentView === 'game') {
+        appDiv.innerHTML = renderGame();
+        renderPuzzleBoard();
+        startGameTimer();
+      }
+
+      // 初始化 Lucide Icons
+      lucide.createIcons();
+    };
+
+    // --- 啟動應用 ---
+    window.onload = () => {
+      renderApp();
+    };
+
+  </script>
+</body>
+</html>
